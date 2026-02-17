@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Bio-Lab Survival: Mobile Pro</title>
+    <link rel="manifest" href="manifest.json">
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Courier New', monospace; user-select: none; touch-action: none; }
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        .hud { position: absolute; padding: 10px; color: #0f0; background: rgba(0,20,0,0.8); border: 1px solid #0f0; font-size: 14px; z-index: 10; }
+        #stats { top: 10px; left: 10px; }
+        #weapon-info { top: 10px; right: 10px; text-align: right; }
+        
+        #controls { position: absolute; bottom: 0; left: 0; width: 100%; height: 220px; pointer-events: none; z-index: 20; }
+        #fire-btn { pointer-events: auto; position: absolute; right: 40px; bottom: 60px; width: 90px; height: 90px; background: rgba(255,0,0,0.4); border: 3px solid red; color: #fff; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-weight: bold; font-size: 18px; }
+        #joystick-area { pointer-events: auto; position: absolute; left: 40px; bottom: 50px; width: 130px; height: 130px; background: rgba(255,255,255,0.05); border: 2px solid #555; border-radius: 50%; }
+        #joystick-stick { position: absolute; width: 60px; height: 60px; background: #fff; border-radius: 50%; top: 35px; left: 35px; opacity: 0.4; }
+        
+        #weapon-switch { position: absolute; top: 80px; right: 10px; display: flex; flex-direction: column; gap: 12px; pointer-events: auto; }
+        .w-btn { background: #111; color: #0f0; border: 1px solid #0f0; padding: 10px; font-size: 14px; text-align: center; width: 40px; }
+
+        #game-over { position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: #000; color: red; display: none; flex-direction: column; align-items: center; justify-content: center; z-index: 100; pointer-events: auto; }
+        button { padding: 12px 30px; background: #222; color: #fff; border: 2px solid #fff; margin-top: 15px; font-family: inherit; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
+</head>
+<body>
+
+    <div id="ui-layer">
+        <div id="stats" class="hud">HP: <span id="hp">100</span>% | KILLS: <span id="kills">0</span></div>
+        <div id="weapon-info" class="hud">GUN: <span id="gun-name">PISTOL</span> | AMMO: <span id="ammo">12</span></div>
+        
+        <div id="weapon-switch">
+            <div class="w-btn" onclick="switchGun('1')">G1</div>
+            <div class="w-btn" onclick="switchGun('2')">G2</div>
+            <div class="w-btn" onclick="switchGun('3')">G3</div>
+        </div>
+
+        <div id="controls">
+            <div id="joystick-area"><div id="joystick-stick"></div></div>
+            <div id="fire-btn">FIRE</div>
+        </div>
+    </div>
+
+    <div id="game-over"><h1>YOU DIED</h1><button onclick="location.reload()">RETRY MISSION</button></div>
+
+    <script>
+        let scene, camera, renderer, player, joystickMove = { x: 0, y: 0 };
+        let zombies = [], bullets = [], particles = [];
+        let hp = 100, kills = 0, ammo = 12, isGameOver = false, isReloading = false;
+
+        const weaponData = {
+            '1': { name: 'PISTOL', maxAmmo: 12, color: 0xffff00, count: 1 },
+            '2': { name: 'SHOTGUN', maxAmmo: 6, color: 0xff4400, count: 6 },
+            '3': { name: 'SMG', maxAmmo: 30, color: 0x00ffff, count: 1 }
+        };
+        let currentGun = '1';
+
+        function init() {
+            scene = new THREE.Scene();
+            scene.fog = new THREE.FogExp2(0x000000, 0.06);
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 1000);
+            
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            const floor = new THREE.Mesh(new THREE.PlaneGeometry(100,100), new THREE.MeshStandardMaterial({color:0x111111}));
+            floor.rotation.x = -Math.PI/2;
+            scene.add(floor);
+            scene.add(new THREE.AmbientLight(0x444444));
+
+            player = new THREE.Group();
+            const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.4, 0.8), new THREE.MeshStandardMaterial({color:0x0044ff}));
+            body.position.y = 1;
+            player.add(body);
+            const light = new THREE.SpotLight(0xffffff, 5, 30, 0.5);
+            light.position.set(0, 2, 0);
+            light.target.position.set(0, 1, 5);
+            player.add(light); player.add(light.target);
+            scene.add(player);
+
+            setupMobileControls();
+            animate();
+            setInterval(spawnZombie, 2000);
+        }
+
+        function createBlood(pos) {
+            for(let i=0; i<8; i++) {
+                const p = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 0.1), new THREE.MeshBasicMaterial({color: 0xff0000}));
+                p.position.copy(pos);
+                p.userData = { vel: new THREE.Vector3((Math.random()-0.5)*0.2, Math.random()*0.2, (Math.random()-0.5)*0.2), life: 1.0 };
+                particles.push(p);
+                scene.add(p);
+            }
+        }
+
+        function autoReload() {
+            if(isReloading) return;
+            isReloading = true;
+            document.getElementById('ammo').innerText = "RELOADING...";
+            setTimeout(() => {
+                ammo = weaponData[currentGun].maxAmmo;
+                isReloading = false;
+                updateUI();
+            }, 1500);
+        }
+
+        function shoot() {
+            if(isGameOver || isReloading) return;
+            if(ammo <= 0) { autoReload(); return; }
+            
+            ammo--;
+            const gun = weaponData[currentGun];
+            for(let i=0; i<gun.count; i++){
+                const b = new THREE.Mesh(new THREE.SphereGeometry(0.1), new THREE.MeshBasicMaterial({color:gun.color}));
+                b.position.copy(player.position).y = 1.2;
+                const dir = new THREE.Vector3(0,0,1).applyQuaternion(player.quaternion);
+                if(gun.count > 1) { dir.x += (Math.random()-0.5)*0.3; dir.z += (Math.random()-0.5)*0.3; }
+                b.userData = { vel: dir.normalize().multiplyScalar(0.7) };
+                bullets.push(b); scene.add(b);
+            }
+            updateUI();
+        }
+
+        function setupMobileControls() {
+            const stick = document.getElementById('joystick-stick');
+            const area = document.getElementById('joystick-area');
+            const fire = document.getElementById('fire-btn');
+
+            area.addEventListener('touchstart', handleJoy);
+            area.addEventListener('touchmove', handleJoy);
+            area.addEventListener('touchend', () => {
+                joystickMove = { x: 0, y: 0 };
+                stick.style.left = '35px'; stick.style.top = '35px';
+            });
+            fire.addEventListener('touchstart', e => { e.preventDefault(); shoot(); });
+
+            function handleJoy(e) {
+                e.preventDefault();
+                const rect = area.getBoundingClientRect();
+                const touch = e.touches[0];
+                const x = touch.clientX - rect.left - rect.width/2;
+                const y = touch.clientY - rect.top - rect.height/2;
+                const dist = Math.min(Math.sqrt(x*x + y*y), 45);
+                const angle = Math.atan2(y, x);
+                joystickMove.x = Math.cos(angle) * (dist/45);
+                joystickMove.y = Math.sin(angle) * (dist/45);
+                stick.style.left = (35 + Math.cos(angle) * dist) + 'px';
+                stick.style.top = (35 + Math.sin(angle) * dist) + 'px';
+            }
+        }
+
+        window.switchGun = (id) => { currentGun = id; ammo = weaponData[id].maxAmmo; isReloading = false; updateUI(); };
+
+        function spawnZombie() {
+            if(isGameOver) return;
+            const z = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.8, 0.8), new THREE.MeshStandardMaterial({color:0x2e4d2e}));
+            const angle = Math.random() * Math.PI * 2;
+            z.position.set(Math.cos(angle)*30, 0.9, Math.sin(angle)*30);
+            z.userData = { hp: 3 };
+            zombies.push(z); scene.add(z);
+        }
+
+        function animate() {
+            if(isGameOver) return;
+            requestAnimationFrame(animate);
+
+            if(Math.abs(joystickMove.x) > 0.1 || Math.abs(joystickMove.y) > 0.1) {
+                player.position.x += joystickMove.x * 0.14;
+                player.position.z += joystickMove.y * 0.14;
+                player.rotation.y = Math.atan2(-joystickMove.x, -joystickMove.y);
+            }
+
+            camera.position.lerp(new THREE.Vector3(player.position.x, 15, player.position.z + 10), 0.1);
+            camera.lookAt(player.position);
+
+            for(let i=bullets.length-1; i>=0; i--) {
+                bullets[i].position.add(bullets[i].userData.vel);
+                zombies.forEach((z, zi) => {
+                    if(bullets[i].position.distanceTo(z.position) < 1) {
+                        z.userData.hp--;
+                        createBlood(bullets[i].position);
+                        scene.remove(bullets[i]); bullets.splice(i,1);
+                        if(z.userData.hp <= 0) { scene.remove(z); zombies.splice(zi,1); kills++; updateUI(); }
+                    }
+                });
+            }
+
+            for(let i=particles.length-1; i>=0; i--) {
+                particles[i].position.add(particles[i].userData.vel);
+                particles[i].userData.life -= 0.02;
+                if(particles[i].userData.life <= 0) { scene.remove(particles[i]); particles.splice(i,1); }
+            }
+
+            zombies.forEach(z => {
+                const dir = new THREE.Vector3().subVectors(player.position, z.position).normalize();
+                z.position.add(dir.multiplyScalar(0.045));
+                if(z.position.distanceTo(player.position) < 0.8) { hp -= 0.4; updateUI(); }
+            });
+
+            if(hp <= 0) { isGameOver = true; document.getElementById('game-over').style.display = 'flex'; }
+            renderer.render(scene, camera);
+        }
+
+        function updateUI() {
+            document.getElementById('hp').innerText = Math.max(0, Math.floor(hp));
+            document.getElementById('kills').innerText = kills;
+            document.getElementById('ammo').innerText = isReloading ? "RELOADING..." : ammo;
+            document.getElementById('gun-name').innerText = weaponData[currentGun].name;
+        }
+
+        init();
+    </script>
+</body>
+</html>
